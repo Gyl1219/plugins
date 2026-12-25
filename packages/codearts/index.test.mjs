@@ -789,6 +789,34 @@ test("the total's lapse is the buckets' own, each held to what it has left (#982
   assert.equal(total.runsOut, 30)
 })
 
+test("depleteEstimated: the estimated ledger's lapse falls with usage and rolls on to the next expiry", () => {
+  const now = Date.now()
+  const day = 86_400_000
+  const grants = [
+    { at: new Date(now - 25 * day).toISOString(), credit: 1000, expiresAt: new Date(now + 5 * day).toISOString() },
+    { at: new Date(now - 2 * day).toISOString(), credit: 1000, expiresAt: new Date(now + 20 * day).toISOString() },
+  ]
+  const stats = (remain) => ({
+    metrics: [
+      { name: "usageTotalPackageCredit", package_credit_amount: 2000, package_credit_remain: remain, package_credit_expiring_amount: 2000 },
+      { name: "usageBonusPackageCredit", package_credit_amount: 2000, package_credit_remain: remain, package_credit_expiring_amount: 2000 },
+    ],
+  })
+  // 300 spent: the soonest batch (expiring in 5 days) drops from 1000 to 700.
+  const u1 = x.usageFromStatistics(stats(1700), undefined, { grants, depleteEstimated: true })
+  const b1 = u1.windows.find((w) => w.name === "赠送积分包")
+  assert.equal(b1.runsOutAt, grants[0].expiresAt)
+  assert.equal(b1.runsOut, 700)
+  // 1500 spent: the soonest 1000 is used up, so the lapse rolls on to the 20-day grant, 500 left.
+  const u2 = x.usageFromStatistics(stats(500), undefined, { grants, depleteEstimated: true })
+  const b2 = u2.windows.find((w) => w.name === "赠送积分包")
+  assert.equal(b2.runsOutAt, grants[1].expiresAt)
+  assert.equal(b2.runsOut, 500)
+  // Without depleteEstimated the estimated ledger keeps the full face value (#982's standing rule).
+  const u3 = x.usageFromStatistics(stats(1700), undefined, { grants })
+  assert.equal(u3.windows.find((w) => w.name === "赠送积分包").runsOut, 1000)
+})
+
 // Shaped as the console's own answers (personal-usage → 获取明细).
 const day = 86_400_000
 const iso = (ms) => new Date(ms).toISOString()

@@ -3363,7 +3363,7 @@ function tokenWindows(metrics, data, station, gated) {
  * `end_date`. A window's `runsOut` is only credit its own remainder holds:
  * none when that is 0, or when nothing in it lapses (#982).
  */
-function usageFromStatistics(raw, benefitRaw, { batches, grants, benefitIds, now = Date.now(), station = STATIONS.mainland } = {}) {
+function usageFromStatistics(raw, benefitRaw, { batches, grants, benefitIds, now = Date.now(), station = STATIONS.mainland, depleteEstimated = false } = {}) {
   let data = raw
   if (raw && typeof raw.code === "number") {
     if (raw.code !== 0) return { error: firstOf(raw.message, raw.msg, `CodeArts code ${raw.code}`), windows: [] }
@@ -3376,6 +3376,29 @@ function usageFromStatistics(raw, benefitRaw, { batches, grants, benefitIds, now
     : firstOf(pkg.package_name_en, pkg.package_name_cn, pkg.spec_code)
   const metrics = Array.isArray(data.metrics) ? data.metrics : []
   const known = batches ?? grantBatches(grants)
+  if (!batches && depleteEstimated) {
+    // 官方逐批次消耗接口（overview / campaign / package credit page）现已从网关下线
+    // （APIG 404），只剩本地发放台账，而台账按发放面额计的 left 不会自己减少。这里用各桶
+    // 已用量（package_credit_amount - package_credit_remain）对仍在有效期内的该桶批次按
+    // 到期先后做先进先出扣减：让「即将过期」随真实用量下降，并在某天批次用完/过期后顺延到
+    // 下一个到期的批次，而不是永远停在最初的面额（例如恒定的 10,050）。
+    for (const item of metrics) {
+      const rec = asRecord(item)
+      const name = rec.name
+      if (!name) continue
+      let used = Math.max(0, num(rec.package_credit_amount) - num(rec.package_credit_remain))
+      if (!used) continue
+      const live = known
+        .filter((b) => b.metric === name && b.left > 0 && b.expiresAt > now)
+        .sort((a, b) => a.expiresAt - b.expiresAt)
+      for (const b of live) {
+        if (used <= 0) break
+        const take = Math.min(b.left, used)
+        b.left -= take
+        used -= take
+      }
+    }
+  }
   // The plan's own batch ends when the month's allowance comes back.
   const planEnds = known.filter((b) => b.metric === PACKAGE_TYPE_METRICS.basic && b.expiresAt > now).map((b) => b.expiresAt)
   const reset = planEnds.length ? Math.min(...planEnds) : vendorDate(data.end_date)
@@ -4564,6 +4587,7 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
             grants: readGrants(ledgerPath, await ledgerKey(cred)),
             benefitIds: state.benefit ? [...state.benefit] : BENEFIT_MODEL_FALLBACK,
             station,
+            depleteEstimated: true,
           })
           // The card names the account by its phone, not by IAM's `hw…` id or
           // its URN — read once here for an account whose credential predates
@@ -6163,5 +6187,4 @@ export const _officeace = {
   renewalGates, withOfficeAceMaas, persistOfficeAceRecord,
   OFFICEACE_ICON,
 }
-
 
